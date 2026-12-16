@@ -10,12 +10,16 @@ use tiktools_provider_sdk::{
     },
     serve, Session,
 };
-use tokio::time::{sleep, timeout};
+use tokio::time::sleep;
+use tracing::warn;
 
 const ID: &str = "org.remakelive.kick";
-const DEADLINE: Duration = Duration::from_secs(8);
 
 pub fn run() -> std::io::Result<()> {
+    let _ = tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .try_init();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -51,6 +55,7 @@ async fn subscribe(
     let channel =
         login(&requested).ok_or_else(|| ProviderError::Task("Invalid Kick channel".into()))?;
     let mut room = None;
+    let mut last_error: Option<String> = None;
     let mut seen = VecDeque::new();
     for attempt in 0..=3 {
         if attempt > 0 {
@@ -68,19 +73,22 @@ async fn subscribe(
             .await?;
             sleep(Duration::from_millis(delay)).await;
         }
-        let connection = timeout(DEADLINE, transport::connect(channel.clone())).await;
-        let Ok(Some(mut connection)) = connection else {
-            if room.is_none() {
-                return Err(ProviderError::Transport(
-                    "Kick chat subscription was not confirmed within the startup budget".into(),
-                ));
+        let mut connection = match transport::connect(channel.clone()).await {
+            Ok(connection) => connection,
+            Err(error) => {
+                warn!("Kick connect failed for '{channel}': {error}");
+                if room.is_none() {
+                    return Err(ProviderError::Transport(error));
+                }
+                last_error = Some(error);
+                continue;
             }
-            continue;
         };
         if room.is_some_and(|old| old != connection.room) {
             connection.close().await;
             break;
         }
+        last_error = None;
         let start = if room.is_none() {
             room = Some(connection.room);
             Message::SessionStart {
@@ -144,13 +152,17 @@ async fn subscribe(
         }
         connection.close().await;
     }
+    let message = match last_error {
+        Some(error) => format!("Kick chat disconnected: {error}"),
+        None => "Kick chat disconnected".into(),
+    };
     push(
         session,
         Message::SessionEnd {
             stream,
             error: Some(PlatformError {
                 code: "transport".into(),
-                message: "Kick chat disconnected".into(),
+                message,
             }),
         },
     )

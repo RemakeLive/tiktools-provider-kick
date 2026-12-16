@@ -21,7 +21,7 @@ mod transport {
     impl Connection {
         pub async fn close(self) {}
     }
-    pub async fn connect(name: String) -> Option<Connection> {
+    pub async fn connect(name: String) -> Result<Connection, String> {
         assert_eq!(name, "demo");
         let (tx, messages) = mpsc::channel(8);
         let first = serde_json::json!({
@@ -39,7 +39,7 @@ mod transport {
         ] {
             tx.try_send(msg).unwrap();
         }
-        Some(Connection {
+        Ok(Connection {
             room: 42,
             messages,
             lost: AtomicU64::new(2),
