@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "org.remakelive.kick",
+  "name": "Kick",
+  "version": "0.1.0",
+  "protocol": 1,
+  "executable": "tiktools-provider-kick",
+  "capabilities": ["live.ingest", "live.chat"],
+  "authentication": ["guest"]
+}

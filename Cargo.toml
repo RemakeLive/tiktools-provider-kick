@@ -1,0 +1,18 @@
+[package]
+name = "tiktools-provider-kick"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[dependencies]
+tiktools-provider-sdk = { git = "https://github.com/RemakeLive/tiktools-provider-sdk", rev = "2098603a0ea023f99934552c653148eba35bc901" }
+kick-rust = { git = "https://github.com/RemakeLive/kick-rust", rev = "7ff4c6f9e0e0a7319069b031b50f0894ba003e62" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+tokio = { version = "1", features = ["rt", "time", "macros", "sync"] }
+
+[[test]]
+name = "protocol"
+harness = false
