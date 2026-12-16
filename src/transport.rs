@@ -160,7 +160,7 @@ async fn await_reply(socket: &mut Socket, id: u64) -> Result<Value, String> {
             }
             let value: Value = serde_json::from_str(line)
                 .map_err(|e| format!("Kick websocket returned invalid JSON: {e}"))?;
-            if value.get("ping").is_some() {
+            if is_server_ping(&value) {
                 socket
                     .send(Message::Text("{}".into()))
                     .await
@@ -172,6 +172,15 @@ async fn await_reply(socket: &mut Socket, id: u64) -> Result<Value, String> {
             }
         }
     }
+}
+
+/// Centrifugo server pings arrive as frames without `id`/`push` (often `{}`;
+/// the web client answers any such frame with an empty `{}` pong).
+fn is_server_ping(value: &Value) -> bool {
+    value.get("ping").is_some()
+        || (value.get("id").is_none()
+            && value.get("push").is_none()
+            && value.get("error").is_none())
 }
 
 fn reply_error(value: &Value) -> Option<String> {
@@ -416,7 +425,7 @@ async fn read_loop(
                         warn!("Kick websocket returned invalid JSON");
                         continue;
                     };
-                    if value.get("ping").is_some() {
+                    if is_server_ping(&value) {
                         // Centrifugo expects an empty frame as the pong reply.
                         if socket.send(Message::Text("{}".into())).await.is_err() {
                             break 'outer;
@@ -446,7 +455,7 @@ async fn read_loop(
 
 #[cfg(test)]
 mod tests {
-    use super::{guest_id, push_payload, reply_error};
+    use super::{guest_id, is_server_ping, push_payload, reply_error};
     use serde_json::json;
 
     #[test]
@@ -472,6 +481,15 @@ mod tests {
             reply_error(&reply).as_deref(),
             Some("{\"code\":103,\"message\":\"bad channel\"}")
         );
+    }
+
+    #[test]
+    fn server_ping_is_frame_without_id_or_push() {
+        assert!(is_server_ping(&json!({})));
+        assert!(is_server_ping(&json!({"ping": {}})));
+        assert!(!is_server_ping(&json!({"id": 3, "refresh": {}})));
+        assert!(!is_server_ping(&json!({"push": {"pub": {}}})));
+        assert!(!is_server_ping(&json!({"id": 2, "error": {"code": 103}})));
     }
 
     #[test]
