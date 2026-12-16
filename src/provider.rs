@@ -88,6 +88,7 @@ async fn subscribe(
             connection.close().await;
             break;
         }
+        last_error = None;
         let start = if room.is_none() {
             room = Some(connection.room);
             Message::SessionStart {

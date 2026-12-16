@@ -103,19 +103,18 @@ async fn post_json(
         .send()
         .await
         .map_err(|e| format!("Kick {} failed: {e}", stage.label()))?;
+    decode(response, stage).await
+}
+
+async fn decode(response: reqwest::Response, stage: Stage) -> Result<Value, String> {
     let status = response.status();
-    let value: Value = response
+    if !status.is_success() {
+        return Err(format!("Kick {} failed with HTTP {status}", stage.label()));
+    }
+    response
         .json()
         .await
-        .map_err(|e| format!("Kick {} returned invalid JSON: {e}", stage.label()))?;
-    if !status.is_success() {
-        return Err(format!(
-            "Kick {} failed with HTTP {status}: {}",
-            stage.label(),
-            value
-        ));
-    }
-    Ok(value)
+        .map_err(|e| format!("Kick {} returned invalid JSON: {e}", stage.label()))
 }
 
 async fn fetch_token(client: &reqwest::Client, client_id: &str) -> Result<String, String> {
@@ -135,13 +134,21 @@ async fn fetch_token(client: &reqwest::Client, client_id: &str) -> Result<String
         .ok_or_else(|| format!("Kick {} returned no token: {value}", Stage::Token.label()))
 }
 
-async fn await_reply(socket: &mut Socket, id: u64) -> Result<Value, String> {
+async fn await_reply(
+    socket: &mut Socket,
+    id: u64,
+    pending: &mut Option<String>,
+) -> Result<Value, String> {
     loop {
-        let frame = socket
-            .next()
-            .await
-            .ok_or_else(|| "Kick websocket closed during handshake".to_string())?
-            .map_err(|e| format!("Kick websocket failed during handshake: {e}"))?;
+        let frame = if let Some(text) = pending.take() {
+            Message::Text(text)
+        } else {
+            socket
+                .next()
+                .await
+                .ok_or_else(|| "Kick websocket closed during handshake".to_string())?
+                .map_err(|e| format!("Kick websocket failed during handshake: {e}"))?
+        };
         let text = match frame {
             Message::Text(text) => text,
             Message::Ping(data) => {
@@ -154,7 +161,10 @@ async fn await_reply(socket: &mut Socket, id: u64) -> Result<Value, String> {
             Message::Close(_) => return Err("Kick websocket closed during handshake".into()),
             _ => continue,
         };
-        for line in text.lines() {
+        let mut lines = text.split_inclusive('\n');
+        let mut consumed = 0;
+        for line in &mut lines {
+            consumed += line.len();
             if line.trim().is_empty() {
                 continue;
             }
@@ -168,6 +178,9 @@ async fn await_reply(socket: &mut Socket, id: u64) -> Result<Value, String> {
                 continue;
             }
             if value.get("id").and_then(Value::as_u64) == Some(id) {
+                if consumed < text.len() {
+                    *pending = Some(text[consumed..].to_owned());
+                }
                 return Ok(value);
             }
         }
@@ -201,17 +214,7 @@ async fn open(channel: String, stage: Arc<Mutex<Stage>>) -> Result<Connection, S
                 Stage::Resolve.label()
             )
         })?;
-    let status = resolved.status();
-    let info: Value = resolved
-        .json()
-        .await
-        .map_err(|e| format!("Kick {} returned invalid JSON: {e}", Stage::Resolve.label()))?;
-    if !status.is_success() {
-        return Err(format!(
-            "Kick {} failed for '{channel}' with HTTP {status}",
-            Stage::Resolve.label()
-        ));
-    }
+    let info = decode(resolved, Stage::Resolve).await?;
     let channel_id = info.get("id").and_then(Value::as_u64).ok_or_else(|| {
         format!(
             "Kick {} returned no channel id for '{channel}'",
@@ -280,7 +283,8 @@ async fn open(channel: String, stage: Arc<Mutex<Stage>>) -> Result<Connection, S
         ))
         .await
         .map_err(|e| format!("Kick {} send failed: {e}", Stage::Connect.label()))?;
-    let reply = await_reply(&mut socket, 1).await?;
+    let mut pending = None;
+    let reply = await_reply(&mut socket, 1, &mut pending).await?;
     if let Some(error) = reply_error(&reply) {
         return Err(format!("Kick {} rejected: {error}", Stage::Connect.label()));
     }
@@ -293,11 +297,16 @@ async fn open(channel: String, stage: Arc<Mutex<Stage>>) -> Result<Connection, S
             )
         })?
         .clone();
-    let ttl = connect.get("ttl").and_then(Value::as_u64).unwrap_or(0);
-    let expires = connect
-        .get("expires")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let refresh_at = refresh_deadline(&connect);
+    let idle = Duration::from_secs(
+        connect
+            .get("ping")
+            .and_then(Value::as_u64)
+            .filter(|v| *v > 0)
+            .unwrap_or(45)
+            .clamp(1, 300)
+            + 10,
+    );
 
     *stage.lock().unwrap() = Stage::Subscribe;
     let channel_name = format!("chatrooms.{room}.v2");
@@ -307,7 +316,7 @@ async fn open(channel: String, stage: Arc<Mutex<Stage>>) -> Result<Connection, S
         ))
         .await
         .map_err(|e| format!("Kick {} send failed: {e}", Stage::Subscribe.label()))?;
-    let reply = await_reply(&mut socket, 2).await?;
+    let reply = await_reply(&mut socket, 2, &mut pending).await?;
     if let Some(error) = reply_error(&reply) {
         return Err(format!(
             "Kick {} rejected for '{channel}': {error}",
@@ -315,21 +324,19 @@ async fn open(channel: String, stage: Arc<Mutex<Stage>>) -> Result<Connection, S
         ));
     }
 
+    require_subscription(&reply)?;
     let (tx, messages) = mpsc::channel(128);
     let lost = Arc::new(AtomicU64::new(0));
     let (done, closed) = oneshot::channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    tokio::spawn(read_loop(
-        socket,
-        tx,
-        lost.clone(),
-        done,
-        shutdown_rx,
-        client,
-        client_id,
-        expires,
-        ttl,
-    ));
+    let counter = lost.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = shutdown_rx => {},
+            _ = read_loop(socket,tx,counter,client,client_id,refresh_at,idle,pending) => {},
+        }
+        let _ = done.send(());
+    });
     Ok(Connection {
         room,
         messages,
@@ -358,9 +365,32 @@ fn push_payload(publication: &Value) -> Option<String> {
     Some(data.to_string())
 }
 
-fn refresh_deadline(expires: bool, ttl: u64) -> Option<Instant> {
-    (expires && ttl > 0)
-        .then(|| Instant::now() + Duration::from_secs(ttl.saturating_sub(60).max(30)))
+fn require_subscription(reply: &Value) -> Result<(), String> {
+    if !reply.get("subscribe").is_some_and(Value::is_object) {
+        return Err("Kick chat subscription was not acknowledged".into());
+    }
+    Ok(())
+}
+
+fn refresh_deadline(reply: &Value) -> Option<Instant> {
+    if !reply.get("expires")?.as_bool()? {
+        return None;
+    }
+    let ttl = Duration::from_secs(
+        reply
+            .get("ttl")
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            .clamp(1, 86400),
+    );
+    Some(Instant::now() + ttl - std::cmp::min(ttl / 2, Duration::from_secs(60)))
+}
+
+async fn send(socket: &mut Socket, frame: Message) -> bool {
+    matches!(
+        timeout(Duration::from_secs(5), socket.send(frame)).await,
+        Ok(Ok(()))
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -368,32 +398,33 @@ async fn read_loop(
     mut socket: Socket,
     tx: mpsc::Sender<String>,
     lost: Arc<AtomicU64>,
-    done: oneshot::Sender<()>,
-    mut shutdown: oneshot::Receiver<()>,
     client: reqwest::Client,
     client_id: String,
-    expires: bool,
-    ttl: u64,
+    mut refresh_at: Option<Instant>,
+    idle: Duration,
+    mut pending: Option<String>,
 ) {
     let mut next_id = 3u64;
-    let mut refresh_at = refresh_deadline(expires, ttl);
+    let mut awaiting = None;
+    let mut idle_at = Instant::now() + idle;
     'outer: loop {
         tokio::select! {
-            _ = &mut shutdown => break,
+            _ = sleep_until(idle_at) => break,
             _ = async {
                 match refresh_at {
                     Some(at) => sleep_until(at).await,
                     None => std::future::pending::<()>().await,
                 }
             } => {
+                if awaiting.is_some(){break;}
                 match fetch_token(&client, &client_id).await {
                     Ok(token) => {
                         let frame = json!({"id": next_id, "refresh": {"token": token}});
-                        next_id += 1;
-                        if socket.send(Message::Text(frame.to_string())).await.is_err() {
+                        awaiting=Some(next_id); next_id += 1;
+                        if !send(&mut socket,Message::Text(frame.to_string())).await {
                             break;
                         }
-                        refresh_at = refresh_deadline(expires, ttl);
+                        refresh_at=Some(Instant::now()+Duration::from_secs(8));
                     }
                     Err(error) => {
                         warn!("Kick realtime token refresh failed: {error}");
@@ -401,16 +432,20 @@ async fn read_loop(
                     }
                 }
             }
-            frame = socket.next() => {
+            frame = async {
+                if let Some(text)=pending.take(){Some(Ok(Message::Text(text)))}else{socket.next().await}
+            } => {
+                idle_at=Instant::now()+idle;
                 let Some(frame) = frame else { break };
                 let text = match frame {
                     Ok(Message::Text(text)) => text,
                     Ok(Message::Ping(data)) => {
-                        if socket.send(Message::Pong(data)).await.is_err() {
+                        if !send(&mut socket,Message::Pong(data)).await {
                             break;
                         }
                         continue;
                     }
+                    Ok(Message::Close(_)) => break,
                     Ok(_) => continue,
                     Err(error) => {
                         warn!("Kick websocket failed: {error}");
@@ -427,7 +462,7 @@ async fn read_loop(
                     };
                     if is_server_ping(&value) {
                         // Centrifugo expects an empty frame as the pong reply.
-                        if socket.send(Message::Text("{}".into())).await.is_err() {
+                        if !send(&mut socket,Message::Text("{}".into())).await {
                             break 'outer;
                         }
                         continue;
@@ -436,8 +471,14 @@ async fn read_loop(
                         warn!("Kick realtime command failed: {error}");
                         break 'outer;
                     }
+                    if awaiting.is_some() && value.get("id").and_then(Value::as_u64)==awaiting {
+                        let Some(refresh)=value.get("refresh").filter(|v|v.is_object()) else {break 'outer};
+                        refresh_at=refresh_deadline(refresh);
+                        awaiting=None;
+                        continue;
+                    }
                     let Some(push) = value.get("push") else { continue };
-                    if push.get("unsubscribe").is_some() {
+                    if push.get("disconnect").is_some() || push.get("unsubscribe").is_some() {
                         warn!("Kick realtime subscription ended by server");
                         break 'outer;
                     }
@@ -450,7 +491,6 @@ async fn read_loop(
             }
         }
     }
-    let _ = done.send(());
 }
 
 #[cfg(test)]
@@ -495,5 +535,59 @@ mod tests {
     #[test]
     fn guest_ids_are_unique() {
         assert_ne!(guest_id(), guest_id());
+    }
+
+    #[test]
+    fn refresh_uses_the_current_grant_even_for_short_lifetimes() {
+        use super::{refresh_deadline, Duration, Instant};
+        for ttl in [1, 20, 30, 600] {
+            let before = Instant::now();
+            let at = refresh_deadline(&json!({"expires":true,"ttl":ttl})).unwrap();
+            assert!(at > before && at < before + Duration::from_secs(ttl));
+        }
+        assert!(refresh_deadline(&json!({"expires":false})).is_none());
+    }
+
+    #[tokio::test]
+    async fn subscribe_keeps_batched_chat_and_idle_connections_expire() {
+        use super::*;
+        use tokio::net::TcpListener;
+        assert!(require_subscription(&json!({"id":2})).is_err());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (mut socket, mut server) = tokio::join!(
+            async { connect_async(format!("ws://{addr}")).await.unwrap().0 },
+            async {
+                tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
+                    .await
+                    .unwrap()
+            }
+        );
+        server
+            .send(Message::Text(
+                "{\"id\":2,\"subscribe\":{}}\n{\"push\":{\"pub\":{\"data\":{\"id\":1}}}}".into(),
+            ))
+            .await
+            .unwrap();
+        let mut pending = None;
+        let reply = await_reply(&mut socket, 2, &mut pending).await.unwrap();
+        require_subscription(&reply).unwrap();
+        let (tx, mut rx) = mpsc::channel(2);
+        timeout(
+            Duration::from_secs(2),
+            read_loop(
+                socket,
+                tx,
+                Arc::default(),
+                http_client().unwrap(),
+                guest_id(),
+                None,
+                Duration::from_millis(50),
+                pending,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rx.try_recv().unwrap(), r#"{"id":1}"#);
     }
 }
