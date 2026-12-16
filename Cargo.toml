@@ -7,11 +7,15 @@ license = "MIT"
 
 [dependencies]
 tiktools-provider-sdk = { git = "https://github.com/RemakeLive/tiktools-provider-sdk", rev = "2098603a0ea023f99934552c653148eba35bc901" }
-kick-rust = { git = "https://github.com/RemakeLive/kick-rust", rev = "7ff4c6f9e0e0a7319069b031b50f0894ba003e62" }
+reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls"] }
+tokio-tungstenite = { version = "0.20", features = ["native-tls"] }
+futures-util = "0.3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
-tokio = { version = "1", features = ["rt", "time", "macros", "sync"] }
+tokio = { version = "1", features = ["rt", "time", "macros", "sync", "net", "io-util"] }
 
 [[test]]
 name = "protocol"

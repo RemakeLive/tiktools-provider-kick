@@ -1,10 +1,10 @@
 # Kick chat for TikTools
 
-Experimental read-only provider for the [TikTools LIVE SDK](https://github.com/RemakeLive/tiktools-provider-sdk). Each subscription starts a separate process. The [Kick library](https://github.com/RemakeLive/kick-rust) handles room lookup and the WebSocket. Guest access and compatibility with live channels still require a manual pilot. No signed release is available.
+Experimental read-only provider for the [TikTools LIVE SDK](https://github.com/RemakeLive/tiktools-provider-sdk). Each subscription starts a separate process. The provider resolves the channel over HTTP, negotiates a Centrifugo realtime connection with Kick's web API, and subscribes to the channel's chatroom. Guest access and compatibility with live channels still require a manual pilot. No signed release is available.
 
 ## Try a local build
 
-Use a recent stable Rust toolchain. Linux builds need pkg-config and OpenSSL and libcurl development headers. With the TikTools CLI built in a sibling checkout, run these commands from this repository.
+Use a recent stable Rust toolchain. Linux builds need pkg-config and OpenSSL development headers. With the TikTools CLI built in a sibling checkout, run these commands from this repository.
 
 ```sh
 cargo build --locked
@@ -20,8 +20,8 @@ Launch TikTools with the same TIKTOOLS_HOME. In Connections, choose Kick and ent
 
 ## Transport and testing
 
-The adapter waits for subscription acknowledgement within an eight-second startup budget. It keeps the original channel ID, reports the resolved room separately, and rejects events from other rooms. It remembers the most recent 512 message IDs across up to three reconnects. The incoming queue holds 128 entries and overflow is reported as a gap. Closing the host pipe ends the process.
+The adapter resolves the channel, negotiates the realtime connection, fetches a guest token and waits for subscription acknowledgement within an eight-second startup budget; failures name the stage that failed (resolve, negotiate, token, connect or subscribe). It refreshes the token before it expires, replies to server pings, keeps the original channel ID, reports the resolved room separately, and rejects events from other rooms. It remembers the most recent 512 message IDs across up to three reconnects. The incoming queue holds 128 entries and overflow is reported as a gap. Closing the host pipe ends the process.
 
-The pinned library revision includes [the idle reader fix](https://github.com/RemakeLive/kick-rust/pull/2). Run `cargo test --locked` for offline checks of payload bounds, the executable handshake, invalid input and a subprocess chat replay with a simulated transport. The manual workflow adds Windows checks. No credentials or live Kick traffic are needed for tests.
+Run `cargo test --locked` for offline checks of payload bounds, the executable handshake, invalid input and a subprocess chat replay with a simulated transport. The manual workflow adds Windows checks. No credentials or live Kick traffic are needed for tests. To pilot against live Kick traffic, link the local build as above, connect a channel in TikTools, and confirm chat events arrive in the feed.
 
 Follow the [pilot checklist](https://github.com/RemakeLive/TikTools-app/issues/307) before distribution. Sending messages, moderation, discovery and authenticated access are outside this pilot.
