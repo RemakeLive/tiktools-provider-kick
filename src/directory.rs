@@ -10,6 +10,29 @@ fn failure(kind: Kind) -> DiscoveryFailure {
     }
 }
 
+fn check_status(status: u16) -> Result<(), DiscoveryFailure> {
+    match status {
+        200 => Ok(()),
+        429 => Err(failure(Kind::RateLimited)),
+        _ => Err(failure(Kind::Refused)),
+    }
+}
+
+#[test]
+fn guest_directory_denials_never_request_credentials() {
+    for status in [401, 403] {
+        assert!(matches!(
+            check_status(status).unwrap_err().kind,
+            Kind::Refused
+        ));
+    }
+    assert!(matches!(
+        check_status(429).unwrap_err().kind,
+        Kind::RateLimited
+    ));
+    assert!(check_status(200).is_ok());
+}
+
 pub(super) async fn browse(
     cookie: &str,
     keyword: &str,
@@ -29,12 +52,7 @@ pub(super) async fn browse(
         .send()
         .await
         .map_err(|_| failure(Kind::Transport))?;
-    match response.status().as_u16() {
-        200 => {}
-        429 => return Err(failure(Kind::RateLimited)),
-        401 | 403 => return Err(failure(Kind::AuthRequired)),
-        _ => return Err(failure(Kind::Refused)),
-    }
+    check_status(response.status().as_u16())?;
     let mut data = Vec::new();
     while let Some(chunk) = response
         .chunk()
