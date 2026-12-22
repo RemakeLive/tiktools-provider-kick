@@ -1,6 +1,6 @@
 # Kick chat for TikTools
 
-Experimental read-only provider for the [TikTools LIVE SDK](https://github.com/RemakeLive/tiktools-provider-sdk). Each subscription starts a separate process. The provider resolves the channel over HTTP, negotiates a Centrifugo realtime connection with Kick's web API, and subscribes to the channel's chatroom. Guest access and compatibility with live channels still require a manual pilot. No signed release is available.
+Experimental read-only provider for the [TikTools LIVE SDK](https://github.com/RemakeLive/tiktools-provider-sdk). Each subscription starts a separate process. The provider resolves the channel over HTTP, negotiates a Centrifugo realtime connection with Kick's web API, and subscribes to the channel's chatroom. Guest discovery and chat have been exercised on Linux with a public channel. No signed release is available.
 
 ## Try a local build
 
@@ -57,3 +57,16 @@ corruption rejection, upgrade and rollback, disabled startup, IPC reconnect,
 three credited messages despite a replay, idle disconnect and removal. The
 fixture uses the real SDK and adapter handler with synthetic transport. Never
 distribute that executable or reuse the test identity for a release.
+
+### Guest directory
+
+A protocol v1 Browse request with an empty session cookie reads the public
+directory at [Kick Browse](https://kick.com/browse). The optional keyword filters that page by channel
+or title. This is a snapshot of public listings, not an exhaustive search.
+The page can change format or become unavailable. No browser cookie or API
+key is needed. Manual chat entry remains available independently.
+
+With a compatible running TikTools host and this provider linked, use
+`tiktools --json provider channels org.remakelive.kick`. Choose a
+`uniqueId` and connect explicitly. Directory identifiers are hints only.
+The live transport supplies the authoritative chat room.
