@@ -85,6 +85,7 @@ async fn subscribe(
             }
         };
         if room.is_some_and(|old| old != connection.room) {
+            last_error = Some("resolved chatroom changed during reconnect".into());
             connection.close().await;
             break;
         }
@@ -118,8 +119,8 @@ async fn subscribe(
                 // The reader can finish while its bounded queue still has messages.
                 // Drain it before reconnecting, even when both futures are ready.
                 biased;
-                Some(data) = connection.messages.recv() => data,
-                _ = &mut connection.closed => break,
+                Some(data) = connection.messages.recv() => Some(data),
+                _ = &mut connection.closed => None,
             };
             let lost = connection.lost.swap(0, Ordering::Relaxed);
             if lost > 0 {
@@ -132,6 +133,9 @@ async fn subscribe(
                 )
                 .await?;
             }
+            // The reader can drop its last publication while the queue is
+            // full, after the consumer's previous counter swap.
+            let Some(data) = data else { break };
             let Some(event) = chat::decode(&data, connection.room) else {
                 continue;
             };

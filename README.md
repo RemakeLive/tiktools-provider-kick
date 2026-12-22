@@ -27,3 +27,23 @@ Run `cargo test --locked` for offline checks of payload bounds, the executable h
 Follow the [pilot checklist](https://github.com/RemakeLive/TikTools-app/issues/307) before distribution. Sending messages, moderation, discovery and authenticated access are outside this pilot.
 
 Native Kick markers such as `[emote:37236:ThisIsFine]` remain in the original comment for text-only clients. The optional `chatEmotes` extension describes up to 64 occurrences with UTF-16 offsets, the exact marker and a Kick image URL. Malformed markers stay plain text. The subprocess test also checks queued messages at disconnect, duplicate suppression across reconnect and host EOF on the idle replacement connection.
+
+## Stage and check a platform package
+
+On the native target, use Python 3.11+, a native Rust toolchain and OpenSSL 3.
+Start with a new output directory. The stage command builds the locked release
+and binds the executable digest and OS/architecture to the manifest.
+
+```sh
+python3 scripts/package.py target/candidate --stage
+python3 scripts/package.py target/candidate --smoke
+```
+
+The smoke test signs a temporary copy with a disposable key, checks the
+signature and rejects a modified executable. It leaves the candidate unsigned.
+For distribution, have the publisher sign the exact staged `provider.json`
+bytes with Ed25519, place the raw signature beside it as `provider.sig`, then
+run `python3 scripts/package.py target/candidate --verify publisher-public.pem`
+using an independently trusted publisher public key. The host still requires
+its own configured trust and explicit first rollback selection. Never publish
+the test copy or add it to the default bundle.
