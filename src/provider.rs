@@ -115,6 +115,9 @@ async fn subscribe(
         push(session, start).await?;
         loop {
             let data = tokio::select! {
+                // The reader can finish while its bounded queue still has messages.
+                // Drain it before reconnecting, even when both futures are ready.
+                biased;
                 Some(data) = connection.messages.recv() => data,
                 _ = &mut connection.closed => break,
             };
