@@ -36,7 +36,10 @@ mod transport {
         });
         let mut second = first.clone();
         second["id"] = "m2".into();
-        if reconnect {
+        let changed = std::env::var_os("KICK_FIXTURE_CHANGED").is_some();
+        if changed && !reconnect {
+            // An overflow may be the last thing observed before disconnect.
+        } else if reconnect {
             tx.try_send(second.to_string()).unwrap();
             second["id"] = "m3".into();
             second["content"] = "🎵[emote:37236:ThisIsFine]".into();
@@ -59,7 +62,7 @@ mod transport {
             None
         };
         Ok(Connection {
-            room: 42,
+            room: if changed && reconnect { 43 } else { 42 },
             messages,
             lost: AtomicU64::new(if reconnect { 0 } else { 2 }),
             closed,
@@ -78,10 +81,14 @@ fn frame(reader: &mut impl Read) -> Value {
     serde_json::from_slice(&data).unwrap()
 }
 
-fn check(mock: bool) {
+fn check(mock: bool, changed: bool) {
     let mut command = if mock {
         let mut c = Command::new(std::env::current_exe().unwrap());
         c.arg("--fixture");
+        c.env_remove("KICK_FIXTURE_CHANGED");
+        if changed {
+            c.env("KICK_FIXTURE_CHANGED", "1");
+        }
         c
     } else {
         Command::new(env!("CARGO_BIN_EXE_tiktools-provider-kick"))
@@ -112,19 +119,29 @@ fn check(mock: bool) {
         assert_eq!(start["channel"]["id"], "@Demo");
         assert_eq!(start["channel"]["roomId"], "42");
         assert_eq!(next()["lost"], 2);
-        let chat = next();
-        assert_eq!(chat["event"]["user"]["id"], "123");
-        assert_eq!(chat["event"]["occurredAt"], 1767225600000u64);
-        assert_eq!(chat["event"]["payload"]["comment"], "hola 🎵");
-        assert_eq!(chat["event"]["sourceEventId"], "m1");
-        assert_eq!(next()["event"]["sourceEventId"], "m2");
-        let retry = next();
-        assert_eq!(retry["state"], "reconnecting");
-        assert_eq!(retry["retryAfterMs"], 1000);
-        assert_eq!(next()["state"], "connected");
-        let resumed = next();
-        assert_eq!(resumed["event"]["sourceEventId"], "m3");
-        assert_eq!(resumed["event"]["extensions"]["chatEmotes"][0]["index"], 2);
+        if changed {
+            assert_eq!(next()["state"], "reconnecting");
+            let end = next();
+            assert_eq!(end["kind"], "session_end");
+            assert!(end["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("chatroom changed"));
+        } else {
+            let chat = next();
+            assert_eq!(chat["event"]["user"]["id"], "123");
+            assert_eq!(chat["event"]["occurredAt"], 1767225600000u64);
+            assert_eq!(chat["event"]["payload"]["comment"], "hola 🎵");
+            assert_eq!(chat["event"]["sourceEventId"], "m1");
+            assert_eq!(next()["event"]["sourceEventId"], "m2");
+            let retry = next();
+            assert_eq!(retry["state"], "reconnecting");
+            assert_eq!(retry["retryAfterMs"], 1000);
+            assert_eq!(next()["state"], "connected");
+            let resumed = next();
+            assert_eq!(resumed["event"]["sourceEventId"], "m3");
+            assert_eq!(resumed["event"]["extensions"]["chatEmotes"][0]["index"], 2);
+        }
     } else {
         assert_eq!(frame(&mut output)["kind"], "failure");
     }
@@ -142,6 +159,7 @@ fn main() {
         eprintln!("Provider did not complete the handshake or exit after EOF");
         std::process::exit(1);
     });
-    check(false);
-    check(true);
+    check(false, false);
+    check(true, false);
+    check(true, true);
 }
