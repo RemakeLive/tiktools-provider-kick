@@ -10,19 +10,24 @@ use std::{
 };
 
 mod transport {
-    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use tokio::sync::mpsc;
+    use tokio::sync::oneshot;
     pub struct Connection {
         pub room: u64,
         pub messages: mpsc::Receiver<String>,
         pub lost: AtomicU64,
-        pub closed: std::future::Pending<()>,
+        pub closed: oneshot::Receiver<()>,
+        _idle: Option<oneshot::Sender<()>>,
     }
     impl Connection {
         pub async fn close(self) {}
     }
     pub async fn connect(name: String) -> Result<Connection, String> {
         assert_eq!(name, "demo");
+        static CONNECTED: AtomicBool = AtomicBool::new(false);
+        let reconnect = CONNECTED.swap(true, Ordering::Relaxed);
+        let (done, closed) = oneshot::channel();
         let (tx, messages) = mpsc::channel(8);
         let first = serde_json::json!({
             "id":"m1","chatroom_id":42,"content":"hola 🎵",
@@ -31,19 +36,34 @@ mod transport {
         });
         let mut second = first.clone();
         second["id"] = "m2".into();
-        for msg in [
-            "broken".into(),
-            first.to_string(),
-            first.to_string(),
-            second.to_string(),
-        ] {
-            tx.try_send(msg).unwrap();
+        if reconnect {
+            tx.try_send(second.to_string()).unwrap();
+            second["id"] = "m3".into();
+            second["content"] = "🎵[emote:37236:ThisIsFine]".into();
+            tx.try_send(second.to_string()).unwrap();
+        } else {
+            for msg in [
+                "broken".into(),
+                first.to_string(),
+                first.to_string(),
+                second.to_string(),
+            ] {
+                tx.try_send(msg).unwrap();
+            }
         }
+        // First close races with queued events. The second stays idle until host EOF.
+        let idle = if reconnect {
+            Some(done)
+        } else {
+            done.send(()).unwrap();
+            None
+        };
         Ok(Connection {
             room: 42,
             messages,
-            lost: AtomicU64::new(2),
-            closed: std::future::pending(),
+            lost: AtomicU64::new(if reconnect { 0 } else { 2 }),
+            closed,
+            _idle: idle,
         })
     }
 }
@@ -98,6 +118,13 @@ fn check(mock: bool) {
         assert_eq!(chat["event"]["payload"]["comment"], "hola 🎵");
         assert_eq!(chat["event"]["sourceEventId"], "m1");
         assert_eq!(next()["event"]["sourceEventId"], "m2");
+        let retry = next();
+        assert_eq!(retry["state"], "reconnecting");
+        assert_eq!(retry["retryAfterMs"], 1000);
+        assert_eq!(next()["state"], "connected");
+        let resumed = next();
+        assert_eq!(resumed["event"]["sourceEventId"], "m3");
+        assert_eq!(resumed["event"]["extensions"]["chatEmotes"][0]["index"], 2);
     } else {
         assert_eq!(frame(&mut output)["kind"], "failure");
     }

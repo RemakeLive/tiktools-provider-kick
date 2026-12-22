@@ -24,6 +24,42 @@ fn valid(text: &str, limit: usize) -> bool {
         && !text.chars().any(char::is_control)
 }
 
+// The desktop matches exact marker text at UTF-16 offsets. Preserve the
+// original comment as the fallback when artwork cannot be displayed.
+fn emotes(comment: &str) -> Vec<serde_json::Value> {
+    let mut found = Vec::new();
+    let mut offset = 0;
+    for segment in comment.split_inclusive(']') {
+        let base = offset;
+        offset += segment.encode_utf16().count();
+        let Some((before, tail)) = segment.rsplit_once("[emote:") else {
+            continue;
+        };
+        let Some((id, name)) = tail.strip_suffix(']').and_then(|s| s.split_once(':')) else {
+            continue;
+        };
+        let marker = &segment[before.len()..];
+        if marker.len() > 128
+            || !id.bytes().all(|b| b.is_ascii_digit())
+            || !id.parse::<u64>().is_ok_and(|n| n > 0)
+            || !valid(name, 128)
+            || name.contains(['[', ':'])
+        {
+            continue;
+        }
+        found.push(serde_json::json!({
+            "id": id,
+            "shortcode": marker,
+            "index": base + before.encode_utf16().count(),
+            "imageUrl": format!("https://files.kick.com/emotes/{id}/fullsize"),
+        }));
+        if found.len() == 64 {
+            break;
+        }
+    }
+    found
+}
+
 // Pusher may encode the data field as an object or a JSON string.
 pub fn decode(data: &str, room: u64) -> Option<LiveEventInput> {
     let inner;
@@ -47,6 +83,11 @@ pub fn decode(data: &str, room: u64) -> Option<LiveEventInput> {
         .created_at
         .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
         .and_then(|t| u64::try_from(t.timestamp_millis()).ok());
+    let mut extensions = serde_json::Map::new();
+    let occurrences = emotes(&chat.content);
+    if !occurrences.is_empty() {
+        extensions.insert("chatEmotes".into(), occurrences.into());
+    }
     Some(LiveEventInput {
         source_event_id: Some(chat.id),
         occurred_at,
@@ -64,6 +105,6 @@ pub fn decode(data: &str, room: u64) -> Option<LiveEventInput> {
         payload: LivePayload::Chat {
             comment: chat.content,
         },
-        extensions: Default::default(),
+        extensions,
     })
 }
