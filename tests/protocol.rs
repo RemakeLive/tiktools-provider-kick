@@ -150,7 +150,10 @@ fn check(mock: bool, changed: bool) {
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() == Some("--fixture") {
+    if std::env::args().nth(1).as_deref() == Some("--fixture")
+        || std::env::current_exe().unwrap().file_stem()
+            == Some(std::ffi::OsStr::new("tiktools-provider-kick"))
+    {
         provider::run().unwrap();
         return;
     }
