@@ -14,8 +14,10 @@ KICK = "org.remakelive.kick"
 
 
 def fixture():
+    info = subprocess.check_output(["rustc", "-vV"], cwd=ROOT, text=True)
+    host = next(line.removeprefix("host: ") for line in info.splitlines() if line.startswith("host: "))
     result = subprocess.check_output(["cargo", "test", "--locked", "--no-run", "--test",
-                                      "protocol", "--message-format=json"], cwd=ROOT)
+                                      "protocol", "--target", host, "--message-format=json"], cwd=ROOT)
     paths = [row["executable"] for row in map(json.loads, result.splitlines())
              if row.get("executable") and row["target"]["name"] == "protocol"]
     path, = paths
