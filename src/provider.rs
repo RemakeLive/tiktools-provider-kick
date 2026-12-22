@@ -1,3 +1,5 @@
+#[path = "directory.rs"]
+mod directory;
 use crate::{chat, transport};
 use std::{collections::VecDeque, sync::atomic::Ordering, time::Duration};
 use tiktools_provider_sdk::{
@@ -23,7 +25,18 @@ pub fn run() -> std::io::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let result = runtime.block_on(serve(ID, async |session, request| {
+    let result = runtime.block_on(serve(ID, async |mut session, request| {
+        if let tiktools_provider_sdk::Request::Browse {
+            session_cookie,
+            keyword,
+            offset,
+        } = request
+        {
+            let result = directory::browse(&session_cookie, &keyword, offset).await;
+            return session
+                .send(tiktools_provider_sdk::Frame::Rooms { result })
+                .await;
+        }
         session.subscribe(request, subscribe).await
     }));
     // Tokio stdin and libcurl can outlive the one request served by this process.
@@ -101,6 +114,7 @@ async fn subscribe(
                 },
                 capabilities: Capabilities {
                     chat: true,
+                    discovery: true,
                     ..Default::default()
                 },
             }
