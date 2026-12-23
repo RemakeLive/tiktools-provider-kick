@@ -1,6 +1,7 @@
 name: Provider
 on:
   push:
+    tags: ["v*"]
     branches: [main]
   pull_request:
     branches: [main]
@@ -18,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-24.04","windows-latest"]' || '["ubuntu-24.04"]') }}
+        os: ${{ fromJSON((github.event_name == 'workflow_dispatch' || github.ref_type == 'tag') && '["ubuntu-24.04","windows-latest"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -28,3 +29,11 @@ jobs:
       - run: cargo fmt --check
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    permissions:
+      contents: write
+    uses: RemakeLive/tiktools-provider-sdk/.github/workflows/provider.yml@7ee9e4f0ad1405eb08c0e6ca71c268a6c4283e40
+    needs: offline
+    secrets:
+      signing_key: ${{ secrets.PROVIDER_ED25519_PKCS8 }}
