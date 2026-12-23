@@ -325,25 +325,38 @@ async fn open(channel: String, stage: Arc<Mutex<Stage>>) -> Result<Connection, S
     }
 
     require_subscription(&reply)?;
+    Ok(spawn_reader(room, move |tx, counter| {
+        read_loop(
+            socket, tx, counter, client, client_id, refresh_at, idle, pending,
+        )
+    }))
+}
+
+fn spawn_reader<F, R>(room: u64, start: F) -> Connection
+where
+    F: FnOnce(mpsc::Sender<String>, Arc<AtomicU64>) -> R,
+    R: std::future::Future<Output = ()> + Send + 'static,
+{
     let (tx, messages) = mpsc::channel(128);
     let lost = Arc::new(AtomicU64::new(0));
     let (done, closed) = oneshot::channel();
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let counter = lost.clone();
+    let reader = start(tx, lost.clone());
     tokio::spawn(async move {
         tokio::select! {
+            biased;
             _ = shutdown_rx => {},
-            _ = read_loop(socket,tx,counter,client,client_id,refresh_at,idle,pending) => {},
+            _ = reader => {},
         }
         let _ = done.send(());
     });
-    Ok(Connection {
+    Connection {
         room,
         messages,
         lost,
         closed,
         shutdown: Some(shutdown_tx),
-    })
+    }
 }
 
 fn push_payload(publication: &Value) -> Option<String> {
@@ -546,6 +559,48 @@ mod tests {
             assert!(at > before && at < before + Duration::from_secs(ttl));
         }
         assert!(refresh_deadline(&json!({"expires":false})).is_none());
+    }
+
+    #[tokio::test]
+    async fn idle_socket_is_released_on_disconnect_and_cancellation() {
+        use super::*;
+        for cancel in [false, true, false] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (socket, mut server) = tokio::join!(
+                async { connect_async(format!("ws://{addr}")).await.unwrap().0 },
+                async {
+                    tokio_tungstenite::accept_async(listener.accept().await.unwrap().0)
+                        .await
+                        .unwrap()
+                }
+            );
+            let connection = spawn_reader(42, move |tx, lost| {
+                read_loop(
+                    socket,
+                    tx,
+                    lost,
+                    http_client().unwrap(),
+                    guest_id(),
+                    None,
+                    Duration::from_secs(60),
+                    None,
+                )
+            });
+            tokio::task::yield_now().await;
+            if cancel {
+                drop(connection);
+            } else {
+                connection.close().await;
+            }
+            let closed = timeout(Duration::from_secs(2), server.next())
+                .await
+                .expect("idle reader retained socket");
+            assert!(matches!(
+                closed,
+                None | Some(Err(_)) | Some(Ok(Message::Close(_)))
+            ));
+        }
     }
 
     #[tokio::test]

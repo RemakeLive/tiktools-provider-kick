@@ -24,7 +24,7 @@ The adapter resolves the channel, negotiates the realtime connection, fetches a 
 
 Run `cargo test --locked` for offline checks of payload bounds, the executable handshake, invalid input and a subprocess chat replay with a simulated transport. The manual workflow adds Windows checks. No credentials or live Kick traffic are needed for tests. To pilot against live Kick traffic, link the local build as above, connect a channel in TikTools, and confirm chat events arrive in the feed.
 
-Follow the [pilot checklist](https://github.com/RemakeLive/TikTools-app/issues/307) before distribution. Sending messages, moderation, discovery and authenticated access are outside this pilot.
+Follow the [pilot checklist](https://github.com/RemakeLive/TikTools-app/issues/307) before distribution. Sending messages, moderation and authenticated access are outside this pilot.
 
 Native Kick markers such as `[emote:37236:ThisIsFine]` remain in the original comment for text-only clients. The optional `chatEmotes` extension describes up to 64 occurrences with UTF-16 offsets, the exact marker and a Kick image URL. Malformed markers stay plain text. The subprocess test also checks queued messages at disconnect, duplicate suppression across reconnect and host EOF on the idle replacement connection.
 
@@ -70,3 +70,15 @@ With a compatible running TikTools host and this provider linked, use
 `tiktools --json provider channels org.remakelive.kick`. Choose a
 `uniqueId` and connect explicitly. Directory identifiers are hints only.
 The live transport supplies the authoritative chat room.
+
+### Consenting channel pilot
+
+Run `python3 scripts/reconnect.py --consenting-channel LOGIN` with permission
+from a channel owner. This manual example drops the first acknowledged reader,
+requires a second subscription to the same room, and closes stdin. It records
+no chat text. Never package the example. Offline tests use a loopback peer.
+
+A protected version tag at the current main commit runs both platform suites and the pinned SDK release
+workflow. The repository must have an Ed25519 signing identity configured as
+`PROVIDER_ED25519_PKCS8` (base64 DER). Verify both target signatures with the
+independently provisioned public key before installation. Kick remains opt-in.
