@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: kick-${{ github.ref }}
+  group: kick-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 env:
   CARGO_PROFILE_DEV_DEBUG: '0'
@@ -29,11 +29,23 @@ jobs:
       - run: cargo fmt --check
       - run: cargo test --locked
       - run: cargo clippy --locked --all-targets -- -D warnings
+  candidate:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require a protected tag at the current main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROTECTED: ${{ github.ref_protected }}
+        run: |
+          set -eu
+          test "$PROTECTED" = true
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     permissions:
       contents: write
     uses: RemakeLive/tiktools-provider-sdk/.github/workflows/provider.yml@7ee9e4f0ad1405eb08c0e6ca71c268a6c4283e40
-    needs: offline
+    needs: [offline, candidate]
     secrets:
       signing_key: ${{ secrets.PROVIDER_ED25519_PKCS8 }}

@@ -78,7 +78,7 @@ from a channel owner. This manual example drops the first acknowledged reader,
 requires a second subscription to the same room, and closes stdin. It records
 no chat text. Never package the example. Offline tests use a loopback peer.
 
-A matching version tag runs both platform suites and the pinned SDK release
+A protected version tag at the current main commit runs both platform suites and the pinned SDK release
 workflow. The repository must have an Ed25519 signing identity configured as
 `PROVIDER_ED25519_PKCS8` (base64 DER). Verify both target signatures with the
 independently provisioned public key before installation. Kick remains opt-in.

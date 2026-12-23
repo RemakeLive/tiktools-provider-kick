@@ -1,7 +1,6 @@
 """Read only protocol lifecycle metadata for a consenting public channel."""
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -54,8 +53,13 @@ def main():
     channel = parser.parse_args().consenting_channel
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", channel):
         parser.error("Provide the bare channel login")
-    subprocess.run(["cargo", "build", "--locked", "--example", "reconnect"], cwd=ROOT, check=True)
-    exe = ROOT / "target/debug/examples" / ("reconnect.exe" if os.name == "nt" else "reconnect")
+    build = subprocess.check_output(
+        ["cargo", "build", "--locked", "--example", "reconnect", "--message-format=json-render-diagnostics"],
+        cwd=ROOT,
+    )
+    exe, = (row["executable"] for row in map(json.loads, build.splitlines())
+            if row.get("reason") == "compiler-artifact" and row.get("executable")
+            and row["target"]["name"] == "reconnect" and "example" in row["target"]["kind"])
     with subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as child:
         deadline = threading.Timer(30, child.kill)
