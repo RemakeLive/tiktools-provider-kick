@@ -28,6 +28,7 @@ jobs:
           persist-credentials: false
       - run: cargo fmt --check
       - run: cargo test --locked
+      - run: python -B scripts/test_reconnect.py
       - run: cargo clippy --locked --all-targets -- -D warnings
   candidate:
     if: github.event_name == 'push' && github.ref_type == 'tag'

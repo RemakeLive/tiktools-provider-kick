@@ -6,7 +6,7 @@ publish = false
 license = "MIT"
 
 [dependencies]
-tiktools-provider-sdk = { git = "https://github.com/RemakeLive/tiktools-provider-sdk", rev = "2098603a0ea023f99934552c653148eba35bc901" }
+tiktools-provider-sdk = { git = "https://github.com/RemakeLive/tiktools-provider-sdk", rev = "8354e07e3cda414eb6bd8e132d23af0c0d2f1bf7" }
 reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls"] }
 tokio-tungstenite = { version = "0.20", features = ["native-tls"] }
 futures-util = "0.3"

@@ -24,7 +24,8 @@ def check(child, channel):
     data = json.dumps(dict(command="subscribe", stream="pilot", channel=channel)).encode()
     child.stdin.write(len(data).to_bytes(4, "big") + data)
     child.stdin.flush()
-    expected = iter(("session_start", "reconnecting", "connected"))
+    started = False
+    attempt = 0
     while True:
         batch = frame(child.stdout)
         if batch["kind"] == "failure":
@@ -33,18 +34,29 @@ def check(child, channel):
             kind = item["kind"]
             if item["stream"] != "pilot":
                 raise RuntimeError("Unexpected stream")
-            if kind in ("event", "gap"):
+            if not started:
+                if kind != "session_start" or item["channel"]["id"] != channel:
+                    raise RuntimeError("Unexpected subscription identity")
+                if not re.fullmatch(r"[1-9][0-9]*", item["channel"]["roomId"]):
+                    raise RuntimeError("Missing room ID")
+                started = True
                 continue
-            state = item.get("state", kind)
-            if state != next(expected):
+            if kind in ("event", "gap") and not attempt:
+                continue
+            if kind != "session_state":
                 raise RuntimeError("Unexpected session transition")
-            if state == "session_start" and not item["channel"]["roomId"]:
-                raise RuntimeError("Missing room ID")
-            if state == "connected":
+            state = item["state"]
+            if state == "reconnecting" and attempt < 3:
+                attempt += 1
+                if item["reconnectAttempt"] != attempt or item["retryAfterMs"] != 1000 << (attempt - 1):
+                    raise RuntimeError("Unexpected retry order or delay")
+                continue
+            if state == "connected" and attempt and item["reconnectAttempt"] == attempt:
                 child.stdin.close()
                 if child.wait(timeout=4) != 0:
                     raise RuntimeError("Host EOF shutdown failed")
                 return
+            raise RuntimeError("Unexpected reconnect state")
 
 
 def main():
