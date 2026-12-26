@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 from package import BINARY, ROOT, manifest
 
@@ -28,6 +29,10 @@ def run(cli, home):
     env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR") if k in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), TIKTOOLS_HOME=str(home),
                TIKTOOLS_DATA_DIR=str(home / "data"), TIKTOOLS_CLOUD_ORIGIN="",
+               TIKTOOLS_IPC_NAME=f"kick-{uuid.uuid4().hex}",
+               TIKTOOLS_BUNDLED_PROVIDERS_DIR=str(home / "bundled"),
+               TIKTOOLS_BUILTIN_PLUGINS_DIR=str(home / "builtin"),
+               TIKTOOLS_DEV_PLUGINS_DIR=str(home / "development"),
                APPDATA=str(home / "config"), LOCALAPPDATA=str(home / "local"))
     package = home / "fixture"
     package.mkdir()
@@ -71,7 +76,17 @@ def run(cli, home):
     manage("update", package, "pilot")
     if manage("rollback", KICK)["manifest"]["version"] != "0.1.0":
         raise RuntimeError("Rollback failed")
-    host = subprocess.Popen([cli, "host", "--ipc"], env=env, stdout=subprocess.DEVNULL)
+
+    def start():
+        return subprocess.Popen([cli, "host", "--ipc"], env=env, stdout=subprocess.DEVNULL)
+
+    def check_points():
+        viewer, = call("points", "leaderboard")["viewers"]
+        if (viewer["uniqueId"], viewer["totalChats"], viewer["points"]) != (
+                "provider:org.remakelive.kick:3:123", 3, 3):
+            raise RuntimeError("Expected three distinct chats and one suppressed replay")
+
+    host = start()
     try:
         def wait(predicate):
             deadline = time.monotonic() + 15
@@ -98,10 +113,25 @@ def run(cli, home):
         wait(lambda: any(v["totalChats"] >= 3 for v in call("points", "leaderboard")["viewers"]))
         call("provider", "disconnect", KICK, "s1")
         wait(lambda: all(s["ended"] for s in call("provider", "sessions")))
-        viewer, = call("points", "leaderboard")["viewers"]
-        if (viewer["uniqueId"], viewer["totalChats"], viewer["points"]) != (
-                "provider:org.remakelive.kick:3:123", 3, 3):
-            raise RuntimeError("Expected three distinct chats and one suppressed replay")
+        check_points()
+        feed = call("api", "call", "ui.feed.backfill", '{"version":1,"after":0}')
+        chats = [item["event"] for item in feed["events"] if item["event"]["kind"] == "chat"]
+        if feed["gap"] or feed["truncated"] or [chat["msgId"] for chat in chats] != ["m1", "m2", "m3"]:
+            raise RuntimeError("Expected three distinct chat entries after reconnect")
+        if any(chat["platform"] != f"provider:{KICK}" or chat["sourceType"] != "live.chat" for chat in chats):
+            raise RuntimeError("Unexpected feed origin or topic")
+        emote, = chats[-1]["emotes"]
+        if emote["source"] != "provider" or emote["index"] != 2:
+            raise RuntimeError("Expected a provider emote after a UTF-16 surrogate pair")
+
+        call("system", "shutdown")
+        if host.wait(timeout=10) != 0:
+            raise RuntimeError("Host failed to shut down")
+        host = start()
+        wait(ready)
+        check_points()
+        if not any(item["id"] == KICK for item in call("provider", "list")):
+            raise RuntimeError("Installed provider missing after restart")
         call("provider", "remove", KICK)
         if any(item["id"] == KICK for item in call("provider", "list")):
             raise RuntimeError("Provider still present")
