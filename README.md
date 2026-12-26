@@ -60,6 +60,17 @@ a host restart, and removal. The
 fixture uses the real SDK and adapter handler with synthetic transport. Never
 distribute that executable or reuse the test identity for a release.
 
+On Linux, test the same lifecycle through a packaged desktop with Twitch
+present and TikTok absent. Use an extracted, trusted x86-64 portable package
+and a matching CLI. The check copies only the required files to its temporary
+profile and waits for the actual WebView on both launches. It verifies the
+running host's provider inventory before and after removal. No live account
+or active desktop session is needed.
+
+```sh
+dbus-run-session -- xvfb-run -a python3 -B scripts/host-smoke.py /path/to/tiktools --desktop /path/to/TikTools
+```
+
 ### Guest directory
 
 A protocol v1 Browse request with an empty session cookie reads the public
