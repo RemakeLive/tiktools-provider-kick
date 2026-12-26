@@ -54,7 +54,9 @@ Run `python3 -B scripts/host-smoke.py /absolute/path/to/tiktools` with a native
 provider-enabled CLI, Cargo and OpenSSL 3. The script installs the **protocol test
 executable** with an ephemeral publisher in a temporary profile. It checks
 corruption rejection, upgrade and rollback, disabled startup, IPC reconnect,
-three credited messages despite a replay, idle disconnect and removal. The
+three distinct live.chat feed entries and credits despite a replay, UTF-16
+emote placement, idle disconnect, retained points and installation after
+a host restart, and removal. The
 fixture uses the real SDK and adapter handler with synthetic transport. Never
 distribute that executable or reuse the test identity for a release.
 
