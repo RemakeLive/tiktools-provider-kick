@@ -1,4 +1,5 @@
 """Exercise a disposable, test-signed offline adapter through a real TikTools host."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import uuid
 from package import BINARY, ROOT, manifest
 
 KICK = "org.remakelive.kick"
+TWITCH = "org.remakelive.twitch"
 
 
 def fixture():
@@ -25,7 +27,28 @@ def fixture():
     return path
 
 
-def run(cli, home):
+def stage_desktop(portable, home, env):
+    """Create a disposable release layout without modifying the original package."""
+    if sys.platform != "linux" or not os.environ.get("DISPLAY"):
+        raise RuntimeError("Desktop smoke requires Linux with an isolated X11 display")
+    app = home / "app"
+    app.mkdir()
+    for name in ("tiktools-desktop", "tiktools-toolchain"):
+        shutil.copy2(portable / name, app / name)
+    shutil.copytree(portable / "web", app / "web")
+    shutil.copytree(portable / "providers" / TWITCH, app / "providers" / TWITCH)
+    (app / "plugins").mkdir()
+    (home / "runtime").mkdir(mode=0o700)
+    for key in ("DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "LANG"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    env.update(GIO_USE_VFS="local", GDK_BACKEND="x11", XDG_RUNTIME_DIR=str(home / "runtime"),
+               LIBGL_ALWAYS_SOFTWARE="1", WEBKIT_DISABLE_DMABUF_RENDERER="1",
+               TIKTOOLS_BUNDLED_PROVIDERS_DIR=str(app / "providers"))
+    return [app / "tiktools-desktop"]
+
+
+def run(cli, home, desktop):
     env = {k: os.environ[k] for k in ("PATH", "SystemRoot", "WINDIR") if k in os.environ}
     env.update(HOME=str(home), USERPROFILE=str(home), TIKTOOLS_HOME=str(home),
                TIKTOOLS_DATA_DIR=str(home / "data"), TIKTOOLS_CLOUD_ORIGIN="",
@@ -34,6 +57,7 @@ def run(cli, home):
                TIKTOOLS_BUILTIN_PLUGINS_DIR=str(home / "builtin"),
                TIKTOOLS_DEV_PLUGINS_DIR=str(home / "development"),
                APPDATA=str(home / "config"), LOCALAPPDATA=str(home / "local"))
+    command = stage_desktop(desktop, home, env) if desktop else [cli, "host", "--ipc"]
     package = home / "fixture"
     package.mkdir()
     binary = package / BINARY
@@ -78,7 +102,20 @@ def run(cli, home):
         raise RuntimeError("Rollback failed")
 
     def start():
-        return subprocess.Popen([cli, "host", "--ipc"], env=env, stdout=subprocess.DEVNULL)
+        # A stale first-launch marker must not count as a successful restart.
+        if desktop:
+            (home / "logs/tiktools.log").unlink(missing_ok=True)
+        return subprocess.Popen(command, env=env, cwd=home, stdout=subprocess.DEVNULL)
+
+    def check_inventory(installed):
+        entries = call("api", "call", "live.provider.list", "{}")
+        expected = {TWITCH: "bundled"} if desktop else {}
+        if installed:
+            expected[KICK] = "installed"
+        if {entry["id"]: entry["source"] for entry in entries} != expected:
+            raise RuntimeError("Unexpected provider inventory in the running host")
+        if any(not entry["enabled"] for entry in entries):
+            raise RuntimeError("Expected active providers")
 
     def check_points():
         viewer, = call("points", "leaderboard")["viewers"]
@@ -102,7 +139,14 @@ def run(cli, home):
             except RuntimeError:
                 return False
 
-        wait(ready)
+        def wait_ready():
+            wait(ready)
+            if desktop:
+                log = home / "logs/tiktools.log"
+                wait(lambda: log.exists() and "WebView frontend-ready" in log.read_text())
+            check_inventory(True)
+
+        wait_ready()
         connect = ("provider", "connect", KICK, "s1", "demo")
         call("provider", "disable", KICK)
         call(*connect, reject=True)
@@ -128,13 +172,10 @@ def run(cli, home):
         if host.wait(timeout=10) != 0:
             raise RuntimeError("Host failed to shut down")
         host = start()
-        wait(ready)
+        wait_ready()
         check_points()
-        if not any(item["id"] == KICK for item in call("provider", "list")):
-            raise RuntimeError("Installed provider missing after restart")
         call("provider", "remove", KICK)
-        if any(item["id"] == KICK for item in call("provider", "list")):
-            raise RuntimeError("Provider still present")
+        check_inventory(False)
     finally:
         host.terminate()
         try:
@@ -145,6 +186,10 @@ def run(cli, home):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cli", type=Path)
+    parser.add_argument("--desktop", type=Path, help="Trusted extracted Linux TikTools portable directory")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
-        run(Path(sys.argv[1]).resolve(strict=True), Path(folder))
+        run(args.cli.resolve(strict=True), Path(folder), args.desktop)
     print("Offline signed provider and host lifecycle passed")
